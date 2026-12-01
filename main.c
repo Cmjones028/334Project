@@ -49,12 +49,14 @@ int heat;
 LcdScreen screen;
 LcdScreen previousScreen;
 int jamTicks;
+volatile unsigned int xADC = 0;
+volatile unsigned int yADC = 0;
 
 // ------------------
 //  LCD Screen Functions
 // ------------------
 
-// Initializes the screen with all . characters
+// Initializes the screen with blank spaces
 LcdScreen initScreen() {
   LcdScreen screen;
   for (int r = 0; r < NUM_ROWS; r++) {
@@ -82,32 +84,59 @@ void printScreen(LcdScreen screen) {
   }
 }
 
-// Reads WASD character and returns movement (UP, LEFT, DOWN, RIGHT, NEUTRAL)
-//      joystick axes are indepedent, so not there is a seperate joystick.x and
-//      joystick.y
+// ------------------
+// Joystick Functions
+// ------------------
+
+unsigned int readADC(unsigned int channel) {
+  ADCCTL0 &= ~ADCENC; // Disable conversion to change channel
+  ADCMCTL0 = channel; // Select ADC input channel
+
+  ADCCTL0 |= ADCENC; // Enable conversion
+  ADCCTL0 |= ADCSC;  // Start conversion
+
+  while (ADCCTL1 & ADCBUSY)
+    ; // Wait for conversion to finish
+
+  return ADCMEM0; // Return ADC result
+}
+// Reads the joystick position using ADC conversions
+// Determines movement based on the dominant axis
+// Allows only one direction of movement per tick
 Joystick pollJoystick() {
   Joystick joystick;
+  int xDiff;
+  int yDiff;
+
+  xADC = readADC(ADCINCH_3);
+  yADC = readADC(ADCINCH_2);
+
   joystick.x = NEUTRAL_X;
   joystick.y = NEUTRAL_Y;
 
-  while (kbhit()) {
-    // drain all pending keys this frame
-    int ch = read_key();
+  // Calculate distance from neutral position
+  xDiff = abs((int)xADC - 3077);
+  yDiff = abs((int)yADC - 3105);
 
-    if (ch == 'a')
+  // Determine which axis has moved farther
+  if (xDiff > yDiff) {
+    if (xADC > 3400)
       joystick.x = LEFT;
-    if (ch == 'd')
+    else if (xADC < 2600)
       joystick.x = RIGHT;
-    if (ch == 'w')
+  } else {
+    if (yADC > 3300)
       joystick.y = UP;
-    if (ch == 's')
+    else if (yADC < 2700)
       joystick.y = DOWN;
-    if (ch == 'f')
-      fireRequest = true;
   }
 
   return joystick;
 }
+
+// ------------------
+// Game Logic Functions
+// ------------------
 
 void moveEnemies(bool enemies[NUM_ROWS][NUM_COLS]) {
 
@@ -261,6 +290,9 @@ void tickFunction() {
     heat = 0;
     fireRequest = false;
 
+    screen = initScreen();
+    screen.cells[hero.y][hero.x] = 'O';
+
     break;
   case READY:
     checkGameOver(enemies, hero);
@@ -365,8 +397,13 @@ void tickFunction() {
 
     screen.cells[hero.y][hero.x] = 'O';
     fireRequest = false;
+
     heat -= COOL_RATE;
+    if (heat < 0)
+      heat = 0;
+
     break;
+
   case JAM:
     if (joystick.x == LEFT && hero.x > 0) {
       hero.x--;
@@ -416,6 +453,8 @@ void tickFunction() {
     jamTicks--;
     break;
   case GAMEOVER: {
+    screen = initScreen(); // Clear the screen array
+
     char oMessage[] = "GAME OVER";
     int i = 0;
     for (int c = (NUM_COLS / 2) - 4; c <= (NUM_COLS / 2) + 4; c++) {
@@ -426,6 +465,10 @@ void tickFunction() {
   }
   }
 }
+
+// ------------------
+// Hardware Initialization
+// ------------------
 
 void onBoot(void) {
   WDTCTL = WDTPW | WDTHOLD; // Stop watchdog timer
@@ -443,9 +486,20 @@ void onBoot(void) {
 
   UCA0CTLW0 &= ~UCSWRST;
 
-  // ADC configuration (TODO)
+  // Configure P1.2 and P1.3 for analog input
+  P1SEL0 |= BIT2 | BIT3;
+  P1SEL1 |= BIT2 | BIT3;
 
-  // Fire button configuration (TODO)
+  // Configure ADC
+  ADCCTL0 = ADCSHT_2 | ADCON;
+  ADCCTL1 = ADCSHP;
+  ADCCTL2 = ADCRES_2;
+
+  // Configure SW2 (P3.5) as fire button
+  P3DIR &= ~BIT5; // Set as input
+  P3IES &= ~BIT5; // Rising-edge interrupt
+  P3IFG &= ~BIT5; // Clear interrupt flag
+  P3IE |= BIT5;   // Enable interrupt
 
   PM5CTL0 &= ~LOCKLPM5;
 
@@ -470,7 +524,7 @@ int main(void) {
   //----------------------
   // Initialization
   //----------------------
-  onBoot()
+  onBoot();
 
   screen = initScreen();
   previousScreen = initScreen();
@@ -486,7 +540,18 @@ int main(void) {
       printScreen(screen);
     }
   }
-  return EXIT_SUCCESS;
 }
+
+// ------------------
+// Interrupt Service Routines
+// ------------------
+
 #pragma vector = TIMER0_B0_VECTOR
 __interrupt void Timer_B0_ISR(void) { tickFlag = true; }
+#pragma vector = PORT3_VECTOR
+__interrupt void Port_3_ISR(void) {
+  if (P3IFG & BIT5) {
+    fireRequest = true;
+    P3IFG &= ~BIT5;
+  }
+}

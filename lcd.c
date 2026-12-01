@@ -3,15 +3,15 @@
 #include "lcd.h"
 
 
-//lcd was showing random ch so iadded this to try and slow things down
-// one byte at a time and added delay
+// Transmits one byte to the LCD through UART
+// Includes a short delay to ensure reliable communication
 static void sendByte(unsigned char data)
 {
-    while(!(UCA0IFG & UCTXIFG)); // wait for the tx to be ready
+    while(!(UCA0IFG & UCTXIFG)); // Wait for TX buffer
     UCA0TXBUF = data;
 
-    while(UCA0STATW & UCBUSY);  // checking if its still bust 
-    __delay_cycles(10000);       // Allow LCD to process byte
+    while(UCA0STATW & UCBUSY);  // Wait for UART transmission
+    __delay_cycles(100);       // Allow LCD to process byte
 }
 
 
